@@ -79,7 +79,9 @@ clasp open --webapp # デプロイ済みWebアプリを開く
 
 ### 自動デプロイ（GitHub Actions）
 
-mainブランチへのPRマージ時に自動でproductionデプロイが実行される。GitHub Actionsタブから手動実行も可能。
+mainブランチへのPRマージ時に自動でproductionデプロイが実行される。GitHub Actionsタブから手動実行も可能（バンプ種別と説明文を入力）。
+
+デプロイ名は `vX.Y.Z: <PRタイトル>` 形式で、バージョンはPRタイトルの Conventional Commits type から自動的に上がる（`!` 付き → major、`feat` → minor、それ以外 → patch）。デプロイ成功後に `vX.Y.Z` の git タグと GitHub Release が自動作成される。
 
 ## スプレッドシートの形式
 

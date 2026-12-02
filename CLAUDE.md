@@ -26,6 +26,8 @@ clasp open --webapp # デプロイ済みWebアプリを開く
 
 GitHub Actionsにより、mainブランチへのPRマージ時（`src/`配下に変更がある場合のみ）に自動でproductionデプロイが実行される。手動実行（workflow_dispatch）も可能。認証にはOAuthリフレッシュトークンを使用（GitHub Secretsに `CLASPRC_JSON`・`CLASP_JSON`・`GAS_DEPLOYMENT_ID` を設定）。
 
+デプロイ名はセマンティックバージョニングに基づく `vX.Y.Z: <PRタイトル>` 形式。バージョンは最新の `v*` git タグを基準に、PRタイトル（Conventional Commits）の type から自動判定して上げる（`type!:` / `type(scope)!:` → major、`feat:` → minor、それ以外 → patch）。タグが無い場合は v1.0.0（アーカイブ済みの初回production）を起点とする。デプロイ成功後に `vX.Y.Z` タグと自動生成ノート付き GitHub Release を作成する（失敗時はタグを作らない）。手動実行では `bump`（patch/minor/major）と `summary`（デプロイ名の説明部分。空なら最新のマージ済みPRタイトル）を入力する。連続マージ時の番号衝突を防ぐため `concurrency` で直列化している。ローカルの `/deploy` スキルは従来どおり自由記述のデプロイ名を付けるため、productionの名前を揃えたい場合は CI 経由のデプロイを推奨する。
+
 ## アーキテクチャ
 
 - **src/server/Code.js** — サーバーサイドGAS関数。`doGet()`でWebアプリを配信。`getEmployeeList()`でスプレッドシートからメンバーリストを取得（A列=チェックボックス有効、B列=名前）。`getSpreadsheetUrl()`でメンバーリストのスプレッドシートURLを返却。`exportPairsToSpreadsheet()`でテンプレートスプレッドシート内の「【テンプレ】」プレフィックス付きシートをコピーし、同一スプレッドシート内にペア結果を出力（シート名は当月を含む2ヶ月間の「xx年x-x月」形式（年跨ぎは「xx年12月-xx年1月」）、一番左に配置）。ヘッダー行は先頭5行から「執筆者1」「執筆者2」を含む行を検出し、その直下に1ペア1行で「執筆者1」「執筆者2」列へ名前を書き込む（お一人様は「執筆者2」に「-」）。「組」列はシート側で自動採番されるため触らない。スクリプトプロパティ: `SPREADSHEET_ID`（メンバーリスト）、`EXPORT_TEMPLATE_SPREADSHEET_ID`（エクスポート用テンプレート）。
@@ -35,7 +37,7 @@ GitHub Actionsにより、mainブランチへのPRマージ時（`src/`配下に
 - **src/appsscript.json** — GASマニフェスト（タイムゾーン: Asia/Tokyo、ランタイム: V8、Webアプリアクセス: MYSELF、OAuthスコープ: spreadsheets・drive）。
 - **.clasp.json** — clasp設定（スクリプトID、`rootDir: "src"`）。gitignore 対象。
 - **.node-version** — mise が読む Node.js のバージョン固定ファイル。CI もこのファイルを参照する。
-- **.github/workflows/deploy.yml** — GitHub Actionsワークフロー。mainへのPRマージ時（`src/`配下の変更時のみ）にclasp push→deployを自動実行。
+- **.github/workflows/deploy.yml** — GitHub Actionsワークフロー。mainへのPRマージ時（`src/`配下の変更時のみ）にバージョン計算→clasp push→deploy→git タグ・GitHub Release 作成を自動実行。デプロイ名は `vX.Y.Z: <PRタイトル>`。
 - **.agents/skills/** — 外部スキル（`find-skills`・`skill-creator`）の実体。`.claude/skills/` からシンボリックリンクで参照される。
 
 ## 設計上のポイント
