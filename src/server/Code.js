@@ -92,34 +92,45 @@ function exportPairsToSpreadsheet(pairsData) {
     ss.setActiveSheet(sheet);
     ss.moveActiveSheet(1);
 
-    // Find メンバー header column in row 1
-    var headers = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0];
-    var memberCol = -1;
-    for (var i = 0; i < headers.length; i++) {
-      if (String(headers[i]).trim() === 'メンバー') {
-        memberCol = i + 1; // 1-based
+    // Find header row containing 執筆者1 / 執筆者2 (header is not always on row 1)
+    var headerSearchRows = Math.min(5, sheet.getLastRow());
+    var headerRows = sheet.getRange(1, 1, headerSearchRows, sheet.getLastColumn()).getValues();
+    var headerRow = -1;
+    var author1Col = -1;
+    var author2Col = -1;
+    for (var r = 0; r < headerRows.length; r++) {
+      var c1 = -1;
+      var c2 = -1;
+      for (var i = 0; i < headerRows[r].length; i++) {
+        var h = String(headerRows[r][i]).trim();
+        if (h === '執筆者1') c1 = i + 1; // 1-based
+        if (h === '執筆者2') c2 = i + 1;
+      }
+      if (c1 !== -1 && c2 !== -1) {
+        headerRow = r + 1; // 1-based
+        author1Col = c1;
+        author2Col = c2;
         break;
       }
     }
-    if (memberCol === -1) {
-      throw new Error('テンプレートシートに「メンバー」ヘッダーが見つかりません');
+    if (headerRow === -1) {
+      throw new Error('テンプレートシートに「執筆者1」「執筆者2」ヘッダーが見つかりません');
     }
 
-    // Build flat list of names from pairs
-    var names = [];
+    // Build one row per pair: [author1, author2] (solo → author2 is '-')
+    var author1Values = [];
+    var author2Values = [];
     for (var j = 0; j < pairsData.length; j++) {
       var pair = pairsData[j];
-      for (var k = 0; k < pair.names.length; k++) {
-        names.push([pair.names[k]]);
-      }
-      if (pair.solo) {
-        names.push(['-']);
-      }
+      author1Values.push([pair.names[0]]);
+      author2Values.push([pair.solo ? '-' : pair.names[1]]);
     }
 
-    // Write names below header
-    if (names.length > 0) {
-      sheet.getRange(2, memberCol, names.length, 1).setValues(names);
+    // Write below header (組 column is auto-numbered by the sheet, leave it untouched)
+    if (author1Values.length > 0) {
+      var startRow = headerRow + 1;
+      sheet.getRange(startRow, author1Col, author1Values.length, 1).setValues(author1Values);
+      sheet.getRange(startRow, author2Col, author2Values.length, 1).setValues(author2Values);
     }
 
     return ss.getUrl() + '#gid=' + sheet.getSheetId();
