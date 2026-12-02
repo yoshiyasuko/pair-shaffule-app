@@ -7,6 +7,26 @@ on:
     paths:
       - 'src/**'
   workflow_dispatch:
+    inputs:
+      bump:
+        description: 'バージョンのバンプ種別'
+        type: choice
+        options: [patch, minor, major]
+        default: patch
+      summary:
+        description: 'デプロイ名の説明部分（空なら最新のマージ済みPRタイトルを使用）'
+        type: string
+        required: false
+        default: ''
+
+# 連続マージ時に同じバージョン番号を計算しないよう直列化する
+concurrency:
+  group: production-deploy
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  pull-requests: read
 
 jobs:
   deploy:
@@ -16,10 +36,17 @@ jobs:
       (github.event.pull_request.merged == true)
     runs-on: ubuntu-latest
     environment: production
+    env:
+      # PRマージ時は main 上のマージコミット、手動実行時は実行対象の SHA
+      TARGET_SHA: ${{ github.event.pull_request.merge_commit_sha || github.sha }}
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TARGET_SHA }}
+          fetch-depth: 0
+          fetch-tags: true
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -28,6 +55,67 @@ jobs:
 
       - name: Install clasp
         run: npm install -g @google/clasp
+
+      - name: Compute version
+        id: version
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          INPUT_BUMP: ${{ inputs.bump }}
+          INPUT_SUMMARY: ${{ inputs.summary }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+
+          # 最新の vX.Y.Z タグを基準にする。タグが無ければ v1.0.0（アーカイブ済みの初回production）起点
+          LATEST_TAG="$(git tag -l 'v*' --sort=-v:refname | head -n1)"
+          BASE="${LATEST_TAG:-v1.0.0}"
+          IFS=. read -r MAJOR MINOR PATCH <<< "${BASE#v}"
+
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            BUMP="$INPUT_BUMP"
+            SUMMARY="$INPUT_SUMMARY"
+            if [ -z "$SUMMARY" ]; then
+              SUMMARY="$(gh pr list --state merged --base main --limit 1 --json title --jq '.[0].title // empty' 2>/dev/null || true)"
+            fi
+            if [ -z "$SUMMARY" ]; then
+              SUMMARY="Manual deploy (${TARGET_SHA::7})"
+            fi
+          else
+            SUMMARY="$PR_TITLE"
+            # Conventional Commits の PR タイトルからバンプ種別を判定
+            # （type!: / type(scope)!: → major、feat: / feat(scope): → minor、それ以外 → patch）
+            MAJOR_RE='^[a-z]+(\([^)]*\))?!:'
+            MINOR_RE='^feat(\([^)]*\))?:'
+            if [[ "$PR_TITLE" =~ $MAJOR_RE ]]; then
+              BUMP=major
+            elif [[ "$PR_TITLE" =~ $MINOR_RE ]]; then
+              BUMP=minor
+            else
+              BUMP=patch
+            fi
+          fi
+
+          case "$BUMP" in
+            major) MAJOR=$((MAJOR + 1)); MINOR=0; PATCH=0 ;;
+            minor) MINOR=$((MINOR + 1)); PATCH=0 ;;
+            patch) PATCH=$((PATCH + 1)) ;;
+            *) echo "Unknown bump type: $BUMP" >&2; exit 1 ;;
+          esac
+          VERSION="v${MAJOR}.${MINOR}.${PATCH}"
+
+          {
+            echo "version=${VERSION}"
+            echo "summary=${SUMMARY}"
+          } >> "$GITHUB_OUTPUT"
+
+          {
+            echo "## Deploy ${VERSION}"
+            echo
+            echo "- 前回: ${LATEST_TAG:-なし（v1.0.0 起点）}"
+            echo "- バンプ: ${BUMP}"
+            echo "- デプロイ名: \`${VERSION}: ${SUMMARY}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Authenticate with clasp
         run: echo '${{ secrets.CLASPRC_JSON }}' > ~/.clasprc.json
@@ -41,11 +129,14 @@ jobs:
       - name: Deploy to production
         env:
           DEPLOYMENT_ID: ${{ secrets.GAS_DEPLOYMENT_ID }}
-          PR_TITLE: ${{ github.event.pull_request.title }}
+          VERSION: ${{ steps.version.outputs.version }}
+          SUMMARY: ${{ steps.version.outputs.summary }}
         run: |
-          if [ -n "$PR_TITLE" ]; then
-            DESCRIPTION="$PR_TITLE"
-          else
-            DESCRIPTION="Manual deploy from ${GITHUB_SHA::7} ($(date -u +%Y-%m-%d))"
-          fi
-          clasp deploy -i "$DEPLOYMENT_ID" -d "$DESCRIPTION"
+          clasp deploy -i "$DEPLOYMENT_ID" -d "${VERSION}: ${SUMMARY}"
+
+      # デプロイ成功後にのみタグ・Release を作成する（失敗時にバージョンを消費しない）
+      - name: Create tag and GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: gh release create "$VERSION" --target "$TARGET_SHA" --title "$VERSION" --generate-notes
